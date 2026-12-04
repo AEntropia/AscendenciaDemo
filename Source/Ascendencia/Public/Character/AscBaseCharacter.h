@@ -7,6 +7,7 @@
 
 class UAbilitySystemComponent;
 class UAttributeSet;
+class AAscCombatEncounter;
 
 UCLASS(Abstract)
 class ASCENDENCIA_API AAscBaseCharacter : public ACharacter, public IAbilitySystemInterface
@@ -17,6 +18,8 @@ public:
 	AAscBaseCharacter();
 	virtual UAbilitySystemComponent* GetAbilitySystemComponent() const override;
 	UAttributeSet* GetAttributeSet() const {return AttributeSet;}
+	AAscCombatEncounter* GetCombatEncounter() const;
+	void SetCombatEncounter(AAscCombatEncounter* Encounter);
 
 protected:
 	virtual void BeginPlay() override;
@@ -35,4 +38,7 @@ protected:
     TObjectPtr<UAttributeSet> AttributeSet;
 	
 	virtual void InitAbilityActorInfo();
+
+private:
+	TWeakObjectPtr<AAscCombatEncounter> CombatEncounter;
 };

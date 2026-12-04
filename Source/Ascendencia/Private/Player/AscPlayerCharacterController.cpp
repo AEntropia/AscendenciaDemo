@@ -2,6 +2,12 @@
 
 
 #include "Player/AscPlayerCharacterController.h"
+#include "AbilitySystem/Abilities/AscBasicAttackAbility.h"
+#include "AbilitySystem/AscGameplayTags.h"
+#include "AbilitySystemBlueprintLibrary.h"
+#include "Character/AscEnemy.h"
+#include "Character/AscPlayerCharacter.h"
+#include "Combat/AscCombatEncounter.h"
 #include "AI/Navigation/NavigationTypes.h"
 #include "Blueprint/AIBlueprintHelperLibrary.h"
 #include "Engine/EngineTypes.h"
@@ -9,7 +15,9 @@
 #include "EnhancedInputComponent.h"
 #include "EnhancedInputSubsystems.h"
 #include "InputAction.h"
+#include "InputCoreTypes.h"
 #include "InputMappingContext.h"
+#include "Navigation/PathFollowingComponent.h"
 #include "NavigationSystem.h"
 #include "Player/AscCRPGCameraRig.h"
 #include "Engine/World.h"
@@ -25,6 +33,11 @@ AAscPlayerCharacterController::AAscPlayerCharacterController()
 	DefaultMouseCursor = EMouseCursor::Default;
 	bAutoManageActiveCameraTarget = false;
 	CameraRigClass = AAscCRPGCameraRig::StaticClass();
+	PathFollowingComponent = CreateDefaultSubobject<UPathFollowingComponent>(TEXT("PathFollowingComponent"));
+	EndTurnAction = CreateDefaultSubobject<UInputAction>(TEXT("EndTurnAction"));
+	EndTurnAction->bConsumeInput = false;
+	CombatMappingContext = CreateDefaultSubobject<UInputMappingContext>(TEXT("CombatMappingContext"));
+	CombatMappingContext->MapKey(EndTurnAction, EKeys::SpaceBar);
 }
 
 void AAscPlayerCharacterController::BeginPlay()
@@ -35,6 +48,9 @@ void AAscPlayerCharacterController::BeginPlay()
 	{
 		return;
 	}
+
+	PathFollowingComponent->Initialize();
+	PathFollowingComponent->OnRequestFinished.AddUObject(this, &AAscPlayerCharacterController::OnTrackedMoveFinished);
 	
 	CreateCameraRig();
 	
@@ -64,6 +80,7 @@ void AAscPlayerCharacterController::BeginPlay()
 	}
 	
 	InputSubsystem->AddMappingContext(GameplayMappingContext, 0);
+	InputSubsystem->AddMappingContext(CombatMappingContext, 0);
 	
 }
 
@@ -78,13 +95,16 @@ void AAscPlayerCharacterController::SetupInputComponent()
 		UE_LOG(LogAscendenciaInput, Error, TEXT("Expected an EnhancedInputComponent."));
 		return;
 	}
+
+	EnhancedInputComponent->BindAction(EndTurnAction, ETriggerEvent::Started, this, &AAscPlayerCharacterController::EndCombatTurn);
+
 	if (!ClickMoveAction || !CameraPanAction || !CameraFocusAction || !CameraZoomAction || !CameraRotateHoldAction || !CameraRotateAction)
 	{
 		UE_LOG(LogAscendenciaInput, Error, TEXT("Assign all input actions in the controller Blueprint."));
 		return;
 	}
 
-	EnhancedInputComponent->BindAction(ClickMoveAction, ETriggerEvent::Started, this, &AAscPlayerCharacterController::OnClickMoveStarted);
+	EnhancedInputComponent->BindAction(ClickMoveAction, ETriggerEvent::Started, this, &AAscPlayerCharacterController::OnGameplayClickStarted);
 
 	EnhancedInputComponent->BindAction(CameraPanAction, ETriggerEvent::Triggered, this, &AAscPlayerCharacterController::OnCameraPanTriggered);
 
@@ -105,33 +125,228 @@ void AAscPlayerCharacterController::SetupInputComponent()
 	EnhancedInputComponent->BindAction(CameraRotateAction, ETriggerEvent::Triggered, this, &AAscPlayerCharacterController::OnCameraRotateTriggered);
 }
 
-void AAscPlayerCharacterController::OnClickMoveStarted()
+void AAscPlayerCharacterController::OnGameplayClickStarted()
 {
-	if (!IsLocalController() || !GetPawn() || IsMoveInputIgnored() || bIsRotatingCamera) return;
-	
-	FVector Destination;
-	if (!TryGetMoveDestination(Destination)) return;
-	UAIBlueprintHelperLibrary::SimpleMoveToLocation(this, Destination);
-	
+	APawn* ControlledPawn = GetPawn();
+	if (!IsLocalController() || !ControlledPawn || IsMoveInputIgnored() || bIsRotatingCamera)
+	{
+		return;
+	}
+
+	CancelTrackedMove();
+
+	FHitResult Hit;
+	if (!GetHitResultUnderCursorByChannel(UEngineTypes::ConvertToTraceType(ECC_Visibility), false, Hit) || !Hit.bBlockingHit)
+	{
+		return;
+	}
+
+	if (AAscEnemy* Enemy = Cast<AAscEnemy>(Hit.GetActor()))
+	{
+		RequestBasicAttack(*Enemy);
+		return;
+	}
+
+	UNavigationSystemV1* Navigation = FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld());
+	FNavLocation Destination;
+	if (!Navigation || !Navigation->ProjectPointToNavigation(Hit.ImpactPoint, Destination, NavigationProjectionExtent, &GetNavAgentPropertiesRef()))
+	{
+		return;
+	}
+
+	const AAscPlayerCharacter* ControlledCharacter = Cast<AAscPlayerCharacter>(ControlledPawn);
+	if (ControlledCharacter && ControlledCharacter->GetCombatEncounter())
+	{
+		const FVector Start = GetNavAgentLocation();
+		const ANavigationData* NavData = Navigation->GetNavDataForProps(GetNavAgentPropertiesRef(), Start);
+		if (NavData)
+		{
+			FPathFindingQuery Query(this, *NavData, Start, Destination.Location);
+			Query.SetAllowPartialPaths(false);
+			FAIMoveRequest Move(Destination.Location);
+			Move.SetAcceptanceRadius(5.f);
+			Move.SetReachTestIncludesAgentRadius(false);
+			StartTrackedMove(Move, Navigation->FindPathSync(Query), nullptr);
+		}
+		return;
+	}
+	UAIBlueprintHelperLibrary::SimpleMoveToLocation(this, Destination.Location);
 }
 
-bool AAscPlayerCharacterController::TryGetMoveDestination(FVector& OutDestination) const
+void AAscPlayerCharacterController::RequestBasicAttack(AAscEnemy& Enemy)
 {
-	FHitResult HitResult;
-	
-	const bool bHit = GetHitResultUnderCursorByChannel(UEngineTypes::ConvertToTraceType(ECC_Visibility), false, HitResult);
-	
-	if (!bHit || !HitResult.bBlockingHit) return false;
-	
-	UNavigationSystemV1*  NavigationSystem = FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld());
-	if (!NavigationSystem) return false;
-	
-	FNavLocation ProjectedLocation; 
-	
-	const bool bProjected = NavigationSystem->ProjectPointToNavigation(HitResult.ImpactPoint, ProjectedLocation, NavigationProjectionExtent, &GetNavAgentPropertiesRef());
-	if (!bProjected) return false;
-	OutDestination = ProjectedLocation.Location;
+	AAscPlayerCharacter* Attacker = Cast<AAscPlayerCharacter>(GetPawn());
+	const UAscBasicAttackAbility* Ability = Attacker ? Attacker->GetBasicAttackAbilityDefaults() : nullptr;
+	if (!Ability)
+	{
+		return;
+	}
+
+	const AAscCombatEncounter* Encounter = Attacker->GetCombatEncounter();
+	if ((Encounter && !Encounter->CanAttack(*Attacker, Enemy, Ability->GetActionPointCost())) ||
+		(!Encounter && Enemy.GetCombatEncounter()))
+	{
+		return;
+	}
+
+	StopMovement();
+	if (Ability->IsTargetInRange(*Attacker, Enemy))
+	{
+		SendBasicAttackEvent(*Attacker, Enemy);
+		return;
+	}
+
+	UNavigationSystemV1* Navigation = FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld());
+	const FVector Start = Attacker->GetNavAgentLocation();
+	const ANavigationData* NavData = Navigation ? Navigation->GetNavDataForProps(GetNavAgentPropertiesRef(), Start) : nullptr;
+	const float Range = Ability->GetAttackRange();
+	if (!NavData || Range <= 0.f || !PathFollowingComponent->IsPathFollowingAllowed())
+	{
+		return;
+	}
+
+	const FVector EnemyLocation = Enemy.GetActorLocation();
+	const FVector EnemyFeet = Enemy.GetNavAgentLocation();
+	const FVector FeetToCenter = Attacker->GetActorLocation() - Start;
+	const float AcceptanceRadius = FMath::Min(15.f, Range * 0.1f);
+	FVector ApproachDirection = (Start - EnemyFeet).GetSafeNormal2D();
+	if (ApproachDirection.IsNearlyZero())
+	{
+		ApproachDirection = FVector::ForwardVector;
+	}
+
+	// Prefer the near side and try the other sides if it is blocked.
+	constexpr float ApproachAngles[] = {0.f, 45.f, -45.f, 90.f, -90.f, 135.f, -135.f, 180.f};
+	for (const float Angle : ApproachAngles)
+	{
+		const FVector Point = EnemyFeet + ApproachDirection.RotateAngleAxis(Angle, FVector::UpVector) * (Range * 0.75f);
+		FNavLocation Destination;
+		if (!Navigation->ProjectPointToNavigation(Point, Destination, NavigationProjectionExtent, NavData) ||
+			FVector::DistSquared(Destination.Location + FeetToCenter, EnemyLocation) > FMath::Square(Range - AcceptanceRadius))
+		{
+			continue;
+		}
+
+		FPathFindingQuery Query(this, *NavData, Start, Destination.Location);
+		Query.SetAllowPartialPaths(false);
+		const FPathFindingResult Path = Navigation->FindPathSync(Query);
+		FAIMoveRequest Move(Destination.Location);
+		Move.SetAcceptanceRadius(AcceptanceRadius);
+		Move.SetReachTestIncludesAgentRadius(false);
+		if (StartTrackedMove(Move, Path, &Enemy))
+		{
+			return;
+		}
+	}
+}
+
+bool AAscPlayerCharacterController::StartTrackedMove(const FAIMoveRequest& Move, const FPathFindingResult& Path, AAscEnemy* AttackTarget)
+{
+	AAscPlayerCharacter* ControlledCharacter = Cast<AAscPlayerCharacter>(GetPawn());
+	if (!ControlledCharacter || !Path.IsSuccessful() || !Path.Path.IsValid() || !PathFollowingComponent->IsPathFollowingAllowed())
+	{
+		return false;
+	}
+
+	AAscCombatEncounter* Encounter = ControlledCharacter->GetCombatEncounter();
+	// Attack approaches must be affordable up front. Ground moves can use the budget
+	// as they go and are stopped by UpdateCombatMovement when it runs out.
+	const double RequiredMovement = AttackTarget ? Path.Path->GetLength() : 0.0;
+	if (Encounter && !Encounter->BeginMove(*ControlledCharacter, RequiredMovement))
+	{
+		return false;
+	}
+	TrackedMoveRequestId = PathFollowingComponent->RequestMove(Move, Path.Path);
+	if (!TrackedMoveRequestId.IsValid())
+	{
+		if (Encounter)
+		{
+			Encounter->FinishMove();
+		}
+		return false;
+	}
+
+	PendingAttackTarget = AttackTarget;
+	MovementEncounter = Encounter;
+	LastCombatMoveLocation = ControlledCharacter->GetActorLocation();
 	return true;
+}
+
+void AAscPlayerCharacterController::SendBasicAttackEvent(APawn& Attacker, AAscEnemy& Enemy) const
+{
+	FGameplayEventData EventData;
+	EventData.EventTag = AscGameplayTags::Event_Combat_BasicAttack;
+	EventData.Instigator = &Attacker;
+	EventData.Target = &Enemy;
+	UAbilitySystemBlueprintLibrary::SendGameplayEventToActor(&Attacker, EventData.EventTag, EventData);
+}
+
+void AAscPlayerCharacterController::OnTrackedMoveFinished(FAIRequestID RequestId, const FPathFollowingResult& Result)
+{
+	if (!TrackedMoveRequestId.IsEquivalent(RequestId))
+	{
+		return;
+	}
+
+	AAscEnemy* Enemy = PendingAttackTarget.Get();
+	PendingAttackTarget.Reset();
+	TrackedMoveRequestId = FAIRequestID::InvalidRequest;
+	UpdateCombatMovement();
+	ReleaseCombatMovement();
+
+	AAscPlayerCharacter* Attacker = Cast<AAscPlayerCharacter>(GetPawn());
+	const UAscBasicAttackAbility* Ability = Attacker ? Attacker->GetBasicAttackAbilityDefaults() : nullptr;
+	if (Result.IsSuccess() && Ability && IsValid(Enemy) && Ability->IsTargetInRange(*Attacker, *Enemy))
+	{
+		SendBasicAttackEvent(*Attacker, *Enemy);
+	}
+}
+
+void AAscPlayerCharacterController::CancelTrackedMove()
+{
+	const FAIRequestID CanceledRequest = TrackedMoveRequestId;
+	PendingAttackTarget.Reset();
+	TrackedMoveRequestId = FAIRequestID::InvalidRequest;
+	UpdateCombatMovement();
+	ReleaseCombatMovement();
+
+	if (CanceledRequest.IsValid())
+	{
+		PathFollowingComponent->AbortMove(*this, FPathFollowingResultFlags::ForcedScript, CanceledRequest);
+	}
+}
+
+bool AAscPlayerCharacterController::UpdateCombatMovement()
+{
+	AAscCombatEncounter* Encounter = MovementEncounter.Get();
+	const APawn* ControlledPawn = GetPawn();
+	if (!Encounter || !ControlledPawn)
+	{
+		return false;
+	}
+	const FVector Location = ControlledPawn->GetActorLocation();
+	const double Distance = FVector::Distance(LastCombatMoveLocation, Location);
+	LastCombatMoveLocation = Location;
+	return Encounter->ConsumeMovement(Distance);
+}
+
+void AAscPlayerCharacterController::ReleaseCombatMovement()
+{
+	if (AAscCombatEncounter* Encounter = MovementEncounter.Get())
+	{
+		MovementEncounter.Reset();
+		Encounter->FinishMove();
+	}
+}
+
+void AAscPlayerCharacterController::EndCombatTurn()
+{
+	const AAscPlayerCharacter* ControlledCharacter = Cast<AAscPlayerCharacter>(GetPawn());
+	if (AAscCombatEncounter* Encounter = ControlledCharacter ? ControlledCharacter->GetCombatEncounter() : nullptr)
+	{
+		CancelTrackedMove();
+		Encounter->EndTurn();
+	}
 }
 
 void AAscPlayerCharacterController::CursorTrace()
@@ -249,6 +464,10 @@ void AAscPlayerCharacterController::UpdateCameraManager(
 void AAscPlayerCharacterController::PlayerTick(float DeltaTime)
 {
 	Super::PlayerTick(DeltaTime);
+	if (MovementEncounter.IsValid() && !UpdateCombatMovement())
+	{
+		CancelTrackedMove();
+	}
 	
 	CursorTrace();
 }
@@ -256,6 +475,12 @@ void AAscPlayerCharacterController::PlayerTick(float DeltaTime)
 void AAscPlayerCharacterController::EndPlay(
 	const EEndPlayReason::Type EndPlayReason)
 {
+	CancelTrackedMove();
+	PathFollowingComponent->OnRequestFinished.RemoveAll(this);
+	if (UEnhancedInputLocalPlayerSubsystem* InputSubsystem = ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(GetLocalPlayer()))
+	{
+		InputSubsystem->RemoveMappingContext(CombatMappingContext);
+	}
 	if (IsValid(CameraRig))
 	{
 		CameraRig->Destroy();
@@ -263,6 +488,12 @@ void AAscPlayerCharacterController::EndPlay(
 	}
 
 	Super::EndPlay(EndPlayReason);
+}
+
+void AAscPlayerCharacterController::OnUnPossess()
+{
+	CancelTrackedMove();
+	Super::OnUnPossess();
 }
 
 void AAscPlayerCharacterController::OnCameraPanTriggered(

@@ -7,6 +7,7 @@
 #include "AscPlayerCharacter.generated.h"
 
 class UParticleSystemComponent;
+class UAscBasicAttackAbility;
 
 UCLASS()
 class ASCENDENCIA_API AAscPlayerCharacter : public AAscBaseCharacter
@@ -16,8 +17,11 @@ class ASCENDENCIA_API AAscPlayerCharacter : public AAscBaseCharacter
 public:
 	AAscPlayerCharacter();
 	virtual void PossessedBy(AController* NewController) override;
+	const UAscBasicAttackAbility* GetBasicAttackAbilityDefaults() const;
 	
 protected:
+	UPROPERTY(EditDefaultsOnly, Category = "Combat")
+	TSubclassOf<UAscBasicAttackAbility> BasicAttackAbilityClass;
 	
 	UPROPERTY(EditAnywhere, Category = "Combat")
 	TObjectPtr<UParticleSystemComponent> LeftPower;

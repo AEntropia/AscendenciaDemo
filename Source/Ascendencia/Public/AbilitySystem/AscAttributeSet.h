@@ -69,6 +69,11 @@ public:
 	UPROPERTY(BlueprintReadOnly, Category = "Vital Attribues")
 	FGameplayAttributeData MaxHealth;
 	ATTRIBUTE_ACCESSORS(UAscAttributeSet, MaxHealth);
+
+	// Instant damage effects add to this attribute. Each execution consumes it.
+	UPROPERTY(BlueprintReadOnly, Category = "Combat")
+	FGameplayAttributeData IncomingDamage;
+	ATTRIBUTE_ACCESSORS(UAscAttributeSet, IncomingDamage);
 	
 private:
 	void SetEffectProperties(const struct FGameplayEffectModCallbackData& Data, FEffectProperties& Props) const;

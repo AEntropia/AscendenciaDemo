@@ -7,6 +7,9 @@
 #include "Interaction/SelectableInterface.h"
 #include "AscEnemy.generated.h"
 
+class UEnemyHealthBarController;
+class UWidgetComponent;
+
 /**
  * 
  */
@@ -25,5 +28,15 @@ public:
 	
 protected:
 	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void InitAbilityActorInfo() override;
+
+private:
+	UPROPERTY(VisibleAnywhere, Category = "UI")
+	TObjectPtr<UWidgetComponent> HealthBarComponent;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UEnemyHealthBarController> HealthBarController;
+
+	void InitHealthBar();
 };

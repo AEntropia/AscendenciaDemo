@@ -1,4 +1,5 @@
 #include "Character/AscBaseCharacter.h"
+#include "Combat/AscCombatEncounter.h"
 
 AAscBaseCharacter::AAscBaseCharacter()
 {
@@ -17,6 +18,16 @@ AAscBaseCharacter::AAscBaseCharacter()
 UAbilitySystemComponent* AAscBaseCharacter::GetAbilitySystemComponent() const
 {
 	return AbilitySystemComponent;
+}
+
+AAscCombatEncounter* AAscBaseCharacter::GetCombatEncounter() const
+{
+	return CombatEncounter.Get();
+}
+
+void AAscBaseCharacter::SetCombatEncounter(AAscCombatEncounter* Encounter)
+{
+	CombatEncounter = Encounter;
 }
 
 void AAscBaseCharacter::BeginPlay()

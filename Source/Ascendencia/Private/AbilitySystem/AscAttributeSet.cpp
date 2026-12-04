@@ -3,6 +3,7 @@
 
 #include "AbilitySystem/AscAttributeSet.h"
 
+#include "AbilitySystemBlueprintLibrary.h"
 #include "GameplayEffectExtension.h"
 #include "GameFramework/Character.h"
 
@@ -10,11 +11,11 @@ UAscAttributeSet::UAscAttributeSet()
 {
 	InitHealth(50.f);
 	InitMaxHealth(100.f);
+	InitIncomingDamage(0.f);
 }
 
 void UAscAttributeSet::PreAttributeChange(const FGameplayAttribute& Attribute, float& NewValue)
 {
-	Super::PreAttributeChange(Attribute, NewValue);
 	Super::PreAttributeChange(Attribute, NewValue);
 	
 	if (Attribute == GetHealthAttribute())
@@ -58,8 +59,17 @@ void UAscAttributeSet::PostGameplayEffectExecute(const struct FGameplayEffectMod
 {
 	Super::PostGameplayEffectExecute(Data);
 	
-	Super::PostGameplayEffectExecute(Data);
-	
 	FEffectProperties Props;
 	SetEffectProperties(Data, Props);
+
+	if (Data.EvaluatedData.Attribute == GetIncomingDamageAttribute())
+	{
+		const float Damage = GetIncomingDamage();
+		SetIncomingDamage(0.f);
+
+		if (Damage > 0.f)
+		{
+			SetHealth(FMath::Clamp(GetHealth() - Damage, 0.f, GetMaxHealth()));
+		}
+	}
 }
