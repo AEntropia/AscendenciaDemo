@@ -1,15 +1,12 @@
 #include "Character/AscPlayerCharacter.h"
 
 #include "AbilitySystemComponent.h"
-#include "AbilitySystem/Abilities/AscBasicAttackAbility.h"
 #include "AbilitySystem/AscAbilitySystemComponent.h"
 #include "AI/Navigation/NavigationTypes.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Particles/ParticleSystemComponent.h"
-#include "Player/AscPlayerCharacterController.h"
 #include "Player/AscPlayerState.h"
-#include "UI/HUD/AscHUD.h"
 
 AAscPlayerCharacter::AAscPlayerCharacter()
 {
@@ -35,11 +32,6 @@ AAscPlayerCharacter::AAscPlayerCharacter()
 	RightPower->SetupAttachment(GetMesh(), FName("RightPowerSocket"));
 }
 
-const UAscBasicAttackAbility* AAscPlayerCharacter::GetBasicAttackAbilityDefaults() const
-{
-	return BasicAttackAbilityClass.GetDefaultObject();
-}
-
 void AAscPlayerCharacter::PossessedBy(AController* NewController)
 {
 	Super::PossessedBy(NewController);
@@ -50,17 +42,7 @@ void AAscPlayerCharacter::PossessedBy(AController* NewController)
 	Cast<UAscAbilitySystemComponent>(AscPlayerState->GetAbilitySystemComponent())->AbilityActorInfoSet();
 	AbilitySystemComponent = AscPlayerState->GetAbilitySystemComponent();
 	AttributeSet = AscPlayerState->GetAttributeSet();
+	InitializeTurnAttributes();
 
-	if (HasAuthority() && BasicAttackAbilityClass && !AbilitySystemComponent->FindAbilitySpecFromClass(BasicAttackAbilityClass))
-	{
-		AbilitySystemComponent->GiveAbility(FGameplayAbilitySpec(BasicAttackAbilityClass, 1));
-	}
-	
-	if (AAscPlayerCharacterController* AscPlayerController = Cast<AAscPlayerCharacterController>(GetController()))
-	{
-		if (AAscHUD* AuraHUD = Cast<AAscHUD>(AscPlayerController->GetHUD()))
-		{
-			AuraHUD->InitOverlay(AscPlayerController, AscPlayerState, AbilitySystemComponent, AttributeSet);
-		}
-	}
+	GrantBasicAttack();
 }

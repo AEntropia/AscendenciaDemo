@@ -4,6 +4,7 @@
 #include "AbilitySystem/AscAttributeSet.h"
 
 #include "AbilitySystemBlueprintLibrary.h"
+#include "Character/AscBaseCharacter.h"
 #include "GameplayEffectExtension.h"
 #include "GameFramework/Character.h"
 
@@ -21,6 +22,19 @@ void UAscAttributeSet::PreAttributeChange(const FGameplayAttribute& Attribute, f
 	if (Attribute == GetHealthAttribute())
 	{
 		NewValue = FMath::Clamp(NewValue, 0.f, GetMaxHealth());
+	}
+}
+
+void UAscAttributeSet::PostAttributeChange(const FGameplayAttribute& Attribute, float OldValue, float NewValue)
+{
+	Super::PostAttributeChange(Attribute, OldValue, NewValue);
+	if (Attribute == GetHealthAttribute() && OldValue > 0.f && NewValue <= 0.f)
+	{
+		UAbilitySystemComponent* ASC = GetOwningAbilitySystemComponent();
+		if (AAscBaseCharacter* Character = ASC ? Cast<AAscBaseCharacter>(ASC->GetAvatarActor()) : nullptr)
+		{
+			Character->Die();
+		}
 	}
 }
 

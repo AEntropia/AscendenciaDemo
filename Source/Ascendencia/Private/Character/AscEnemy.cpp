@@ -40,6 +40,15 @@ void AAscEnemy::UnHighlightActor()
 	CustomDepthOff();
 }
 
+void AAscEnemy::OnDeath()
+{
+	Super::OnDeath();
+	HealthBarComponent->SetVisibility(false);
+	CustomDepthOff();
+	SetActorEnableCollision(false);
+	SetLifeSpan(5.f);
+}
+
 void AAscEnemy::CustomDepthOn()
 {
 	GetMesh()->SetRenderCustomDepth(true);
@@ -123,5 +132,7 @@ void AAscEnemy::InitHealthBar()
 void AAscEnemy::InitAbilityActorInfo()
 {
 	AbilitySystemComponent->InitAbilityActorInfo(this, this);
+	InitializeTurnAttributes();
 	Cast<UAscAbilitySystemComponent>(AbilitySystemComponent)->AbilityActorInfoSet();
+	GrantBasicAttack();
 }

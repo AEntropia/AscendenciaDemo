@@ -1,11 +1,22 @@
 #pragma once
 
 #include "GameFramework/Actor.h"
+#include "AITypes.h"
 #include "AscCombatEncounter.generated.h"
 
 class AAscBaseCharacter;
 class AAscEnemy;
 class AAscPlayerCharacter;
+class UPathFollowingComponent;
+
+UENUM(BlueprintType)
+enum class EAscEncounterResult : uint8
+{
+	Victory,
+	Defeat
+};
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FAscEncounterFinished, EAscEncounterResult, Result);
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FAscTurnBudgetChanged, AAscBaseCharacter*, ActiveCharacter,
 	int32, ActionPoints, float, MovementPoints);
@@ -16,6 +27,8 @@ class ASCENDENCIA_API AAscCombatEncounter : public AActor
 	GENERATED_BODY()
 
 public:
+	AAscCombatEncounter();
+	virtual void Tick(float DeltaSeconds) override;
 	UFUNCTION(BlueprintCallable, Category = "Combat")
 	bool StartEncounter(AAscPlayerCharacter* Player);
 
@@ -34,6 +47,11 @@ public:
 	UPROPERTY(BlueprintAssignable, Category = "Combat")
 	FAscTurnBudgetChanged OnTurnBudgetChanged;
 
+	UPROPERTY(BlueprintAssignable, Category = "Combat")
+	FAscEncounterFinished OnEncounterFinished;
+
+	void HandleCombatantDeath();
+
 	bool CanAttack(const AActor& Attacker, const AActor& Target, int32 Cost) const;
 	bool BeginAttack(const AActor& Attacker, const AActor& Target, int32 Cost);
 	void FinishAttack(int32 Cost, bool bCommitted);
@@ -43,21 +61,11 @@ public:
 	void FinishMove();
 
 protected:
-	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 private:
 	UPROPERTY(EditInstanceOnly, Category = "Encounter")
 	TArray<TObjectPtr<AAscEnemy>> Enemies;
-
-	UPROPERTY(EditInstanceOnly, Category = "Encounter")
-	bool bStartOnPlay = false;
-
-	UPROPERTY(EditAnywhere, Category = "Turn", meta = (ClampMin = "0"))
-	int32 StartingActionPoints = 2;
-
-	UPROPERTY(EditAnywhere, Category = "Turn", meta = (ClampMin = "0"))
-	int32 StartingMovementPoints = 5;
 
 	UPROPERTY(EditAnywhere, Category = "Turn", meta = (ClampMin = "1", Units = "cm"))
 	float CentimetersPerMovementPoint = 150.f;
@@ -71,10 +79,16 @@ private:
 	bool bResolvingAttack = false;
 	bool bMoving = false;
 	FTimerHandle TurnTimer;
+	TWeakObjectPtr<UPathFollowingComponent> EnemyPathFollowing;
+	FAIRequestID EnemyMoveId = FAIRequestID::InvalidRequest;
+	FVector LastEnemyLocation = FVector::ZeroVector;
 
-	void StartLocalPlayerEncounter();
 	void StartTurn(int32 Index);
 	void AdvanceTurn();
-	void FinishEncounter();
+	void PlayEnemyTurn();
+	void StopEnemyApproach();
+	void ResolveEnemyAttack();
+	void FinishEncounter(EAscEncounterResult Result);
+	void ClearEncounter();
 	void BroadcastBudget();
 };

@@ -60,6 +60,7 @@ public:
 	UAscAttributeSet();
 	
 	virtual void PreAttributeChange(const FGameplayAttribute& Attribute, float& NewValue) override;
+	virtual void PostAttributeChange(const FGameplayAttribute& Attribute, float OldValue, float NewValue) override;
 	virtual void PostGameplayEffectExecute(const struct FGameplayEffectModCallbackData& Data) override;
 	
 	UPROPERTY(BlueprintReadOnly, Category = "Vital Attribues")
@@ -74,6 +75,14 @@ public:
 	UPROPERTY(BlueprintReadOnly, Category = "Combat")
 	FGameplayAttributeData IncomingDamage;
 	ATTRIBUTE_ACCESSORS(UAscAttributeSet, IncomingDamage);
+
+	UPROPERTY(BlueprintReadOnly, Category = "Combat|Turn")
+	FGameplayAttributeData ActionPointsPerTurn;
+	ATTRIBUTE_ACCESSORS(UAscAttributeSet, ActionPointsPerTurn);
+
+	UPROPERTY(BlueprintReadOnly, Category = "Combat|Turn")
+	FGameplayAttributeData MovementPointsPerTurn;
+	ATTRIBUTE_ACCESSORS(UAscAttributeSet, MovementPointsPerTurn);
 	
 private:
 	void SetEffectProperties(const struct FGameplayEffectModCallbackData& Data, FEffectProperties& Props) const;

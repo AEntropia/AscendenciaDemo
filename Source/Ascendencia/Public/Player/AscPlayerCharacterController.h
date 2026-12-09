@@ -108,7 +108,6 @@ private:
 	FVector LastCombatMoveLocation = FVector::ZeroVector;
 
 	void RequestBasicAttack(AAscEnemy& Enemy);
-	void SendBasicAttackEvent(APawn& Attacker, AAscEnemy& Enemy) const;
 	bool StartTrackedMove(const FAIMoveRequest& Move, const FPathFindingResult& Path, AAscEnemy* AttackTarget);
 	void OnTrackedMoveFinished(FAIRequestID RequestId, const FPathFollowingResult& Result);
 	void CancelTrackedMove();

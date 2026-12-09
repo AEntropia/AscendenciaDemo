@@ -3,11 +3,10 @@
 
 #include "Player/AscPlayerCharacterController.h"
 #include "AbilitySystem/Abilities/AscBasicAttackAbility.h"
-#include "AbilitySystem/AscGameplayTags.h"
-#include "AbilitySystemBlueprintLibrary.h"
 #include "Character/AscEnemy.h"
 #include "Character/AscPlayerCharacter.h"
 #include "Combat/AscCombatEncounter.h"
+#include "Combat/CombatApproach.h"
 #include "AI/Navigation/NavigationTypes.h"
 #include "Blueprint/AIBlueprintHelperLibrary.h"
 #include "Engine/EngineTypes.h"
@@ -192,52 +191,15 @@ void AAscPlayerCharacterController::RequestBasicAttack(AAscEnemy& Enemy)
 	StopMovement();
 	if (Ability->IsTargetInRange(*Attacker, Enemy))
 	{
-		SendBasicAttackEvent(*Attacker, Enemy);
+		Attacker->SendBasicAttackEvent(Enemy);
 		return;
 	}
 
-	UNavigationSystemV1* Navigation = FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld());
-	const FVector Start = Attacker->GetNavAgentLocation();
-	const ANavigationData* NavData = Navigation ? Navigation->GetNavDataForProps(GetNavAgentPropertiesRef(), Start) : nullptr;
-	const float Range = Ability->GetAttackRange();
-	if (!NavData || Range <= 0.f || !PathFollowingComponent->IsPathFollowingAllowed())
-	{
-		return;
-	}
-
-	const FVector EnemyLocation = Enemy.GetActorLocation();
-	const FVector EnemyFeet = Enemy.GetNavAgentLocation();
-	const FVector FeetToCenter = Attacker->GetActorLocation() - Start;
-	const float AcceptanceRadius = FMath::Min(15.f, Range * 0.1f);
-	FVector ApproachDirection = (Start - EnemyFeet).GetSafeNormal2D();
-	if (ApproachDirection.IsNearlyZero())
-	{
-		ApproachDirection = FVector::ForwardVector;
-	}
-
-	// Prefer the near side and try the other sides if it is blocked.
-	constexpr float ApproachAngles[] = {0.f, 45.f, -45.f, 90.f, -90.f, 135.f, -135.f, 180.f};
-	for (const float Angle : ApproachAngles)
-	{
-		const FVector Point = EnemyFeet + ApproachDirection.RotateAngleAxis(Angle, FVector::UpVector) * (Range * 0.75f);
-		FNavLocation Destination;
-		if (!Navigation->ProjectPointToNavigation(Point, Destination, NavigationProjectionExtent, NavData) ||
-			FVector::DistSquared(Destination.Location + FeetToCenter, EnemyLocation) > FMath::Square(Range - AcceptanceRadius))
+	TryApproachCombatTarget(*Attacker, Enemy, Ability->GetAttackRange(), NavigationProjectionExtent,
+		[this, &Enemy](const FAIMoveRequest& Move, const FPathFindingResult& Path)
 		{
-			continue;
-		}
-
-		FPathFindingQuery Query(this, *NavData, Start, Destination.Location);
-		Query.SetAllowPartialPaths(false);
-		const FPathFindingResult Path = Navigation->FindPathSync(Query);
-		FAIMoveRequest Move(Destination.Location);
-		Move.SetAcceptanceRadius(AcceptanceRadius);
-		Move.SetReachTestIncludesAgentRadius(false);
-		if (StartTrackedMove(Move, Path, &Enemy))
-		{
-			return;
-		}
-	}
+			return StartTrackedMove(Move, Path, &Enemy);
+		});
 }
 
 bool AAscPlayerCharacterController::StartTrackedMove(const FAIMoveRequest& Move, const FPathFindingResult& Path, AAscEnemy* AttackTarget)
@@ -272,15 +234,6 @@ bool AAscPlayerCharacterController::StartTrackedMove(const FAIMoveRequest& Move,
 	return true;
 }
 
-void AAscPlayerCharacterController::SendBasicAttackEvent(APawn& Attacker, AAscEnemy& Enemy) const
-{
-	FGameplayEventData EventData;
-	EventData.EventTag = AscGameplayTags::Event_Combat_BasicAttack;
-	EventData.Instigator = &Attacker;
-	EventData.Target = &Enemy;
-	UAbilitySystemBlueprintLibrary::SendGameplayEventToActor(&Attacker, EventData.EventTag, EventData);
-}
-
 void AAscPlayerCharacterController::OnTrackedMoveFinished(FAIRequestID RequestId, const FPathFollowingResult& Result)
 {
 	if (!TrackedMoveRequestId.IsEquivalent(RequestId))
@@ -298,7 +251,7 @@ void AAscPlayerCharacterController::OnTrackedMoveFinished(FAIRequestID RequestId
 	const UAscBasicAttackAbility* Ability = Attacker ? Attacker->GetBasicAttackAbilityDefaults() : nullptr;
 	if (Result.IsSuccess() && Ability && IsValid(Enemy) && Ability->IsTargetInRange(*Attacker, *Enemy))
 	{
-		SendBasicAttackEvent(*Attacker, *Enemy);
+		Attacker->SendBasicAttackEvent(*Enemy);
 	}
 }
 

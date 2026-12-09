@@ -1,9 +1,15 @@
 #include "Combat/AscCombatEncounter.h"
 
 #include "AbilitySystem/AscAttributeSet.h"
+#include "AbilitySystem/Abilities/AscBasicAttackAbility.h"
+#include "AIController.h"
+#include "Combat/CombatApproach.h"
+#include "Navigation/PathFollowingComponent.h"
+#include "NavigationSystem.h"
 #include "Character/AscEnemy.h"
 #include "Character/AscPlayerCharacter.h"
-#include "Kismet/GameplayStatics.h"
+#include "GameFramework/PlayerController.h"
+#include "UI/HUD/AscHUD.h"
 #include "TimerManager.h"
 
 namespace
@@ -11,28 +17,21 @@ namespace
 	bool IsCombatantAlive(const AAscBaseCharacter* Character)
 	{
 		const UAscAttributeSet* Attributes = IsValid(Character) ? Cast<UAscAttributeSet>(Character->GetAttributeSet()) : nullptr;
-		return Attributes && Attributes->GetHealth() > 0.f;
+		return Attributes && !Character->IsDead() && Attributes->GetHealth() > 0.f;
 	}
 }
 
-void AAscCombatEncounter::BeginPlay()
+AAscCombatEncounter::AAscCombatEncounter()
 {
-	Super::BeginPlay();
-	if (HasAuthority() && bStartOnPlay)
-	{
-		TurnTimer = GetWorldTimerManager().SetTimerForNextTick(this, &AAscCombatEncounter::StartLocalPlayerEncounter);
-	}
+	PrimaryActorTick.bCanEverTick = true;
+	PrimaryActorTick.bStartWithTickEnabled = false;
+	PrimaryActorTick.TickGroup = TG_PostPhysics;
 }
 
 void AAscCombatEncounter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
-	FinishEncounter();
+	ClearEncounter();
 	Super::EndPlay(EndPlayReason);
-}
-
-void AAscCombatEncounter::StartLocalPlayerEncounter()
-{
-	StartEncounter(Cast<AAscPlayerCharacter>(UGameplayStatics::GetPlayerPawn(this, 0)));
 }
 
 bool AAscCombatEncounter::StartEncounter(AAscPlayerCharacter* Player)
@@ -64,6 +63,14 @@ bool AAscCombatEncounter::StartEncounter(AAscPlayerCharacter* Player)
 	{
 		Character->SetCombatEncounter(this);
 	}
+	if (APlayerController* PC = Cast<APlayerController>(Player->GetController()))
+	{
+		if (AAscHUD* HUD = Cast<AAscHUD>(PC->GetHUD()))
+		{
+			OnEncounterFinished.AddUniqueDynamic(HUD, &AAscHUD::HandleEncounterFinished);
+			HUD->InitOverlay(PC, PC->PlayerState, Player->GetAbilitySystemComponent(), Player->GetAttributeSet());
+		}
+	}
 	StartTurn(0);
 	return true;
 }
@@ -86,12 +93,12 @@ bool AAscCombatEncounter::EndTurn()
 void AAscCombatEncounter::StartTurn(int32 Index)
 {
 	ActiveIndex = Index;
-	ActionPoints = StartingActionPoints;
-	RemainingMovement = StartingMovementPoints * CentimetersPerMovementPoint;
+	const UAscAttributeSet* Attributes = CastChecked<UAscAttributeSet>(GetActiveCharacter()->GetAttributeSet());
+	ActionPoints = FMath::Max(0, FMath::FloorToInt(Attributes->GetActionPointsPerTurn()));
+	RemainingMovement = FMath::Max(0.f, Attributes->GetMovementPointsPerTurn()) * CentimetersPerMovementPoint;
 	if (Index != 0)
 	{
-		// Enemies pass until they have turn-based AI.
-		TurnTimer = GetWorldTimerManager().SetTimerForNextTick(this, &AAscCombatEncounter::AdvanceTurn);
+		TurnTimer = GetWorldTimerManager().SetTimerForNextTick(this, &AAscCombatEncounter::PlayEnemyTurn);
 	}
 	BroadcastBudget();
 }
@@ -114,11 +121,114 @@ void AAscCombatEncounter::AdvanceTurn()
 			}
 		}
 	}
-	FinishEncounter();
+	FinishEncounter(IsCombatantAlive(Participants[0]) ? EAscEncounterResult::Victory : EAscEncounterResult::Defeat);
 }
 
-void AAscCombatEncounter::FinishEncounter()
+void AAscCombatEncounter::PlayEnemyTurn()
 {
+	if (ActiveIndex <= 0)
+	{
+		return;
+	}
+	AAscBaseCharacter* Enemy = GetActiveCharacter();
+	AAscBaseCharacter* Target = Participants[0];
+	if (IsCombatantAlive(Enemy) && IsCombatantAlive(Target) && CanMove(*Enemy, 0.0))
+	{
+		const UAscBasicAttackAbility* Ability = Enemy->GetBasicAttackAbilityDefaults();
+		const AAIController* AI = Cast<AAIController>(Enemy->GetController());
+		UPathFollowingComponent* Following = AI ? AI->GetPathFollowingComponent() : nullptr;
+		if (Ability && !Ability->IsTargetInRange(*Enemy, *Target) && Following && Following->IsPathFollowingAllowed())
+		{
+			const bool bStarted = TryApproachCombatTarget(*Enemy, *Target, Ability->GetAttackRange(), FVector(50, 50, 150),
+				[this, Following, Enemy](const FAIMoveRequest& Move, const FPathFindingResult& Path)
+				{
+					if (!BeginMove(*Enemy, 0.0))
+					{
+						return false;
+					}
+					EnemyMoveId = Following->RequestMove(Move, Path.Path);
+					if (!EnemyMoveId.IsValid())
+					{
+						FinishMove();
+						return false;
+					}
+					EnemyPathFollowing = Following;
+					LastEnemyLocation = Enemy->GetActorLocation();
+					SetActorTickEnabled(true);
+					return true;
+				});
+			if (bStarted)
+			{
+				return;
+			}
+		}
+	}
+	ResolveEnemyAttack();
+}
+
+void AAscCombatEncounter::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+	AAscBaseCharacter* Enemy = GetActiveCharacter();
+	if (!EnemyMoveId.IsValid())
+	{
+		return;
+	}
+	if (IsCombatantAlive(Enemy) && IsCombatantAlive(Participants[0]))
+	{
+		const FVector Location = Enemy->GetActorLocation();
+		const bool bHasMovement = ConsumeMovement(FVector::Distance(Location, LastEnemyLocation));
+		LastEnemyLocation = Location;
+		const UAscBasicAttackAbility* Ability = Enemy->GetBasicAttackAbilityDefaults();
+		UPathFollowingComponent* Following = EnemyPathFollowing.Get();
+		if (bHasMovement && Ability && !Ability->IsTargetInRange(*Enemy, *Participants[0]) &&
+			Following && Following->GetCurrentRequestId() == EnemyMoveId && Following->GetStatus() == EPathFollowingStatus::Moving)
+		{
+			return;
+		}
+	}
+	StopEnemyApproach();
+	ResolveEnemyAttack();
+}
+
+void AAscCombatEncounter::StopEnemyApproach()
+{
+	if (EnemyMoveId.IsValid())
+	{
+		if (UPathFollowingComponent* Following = EnemyPathFollowing.Get())
+		{
+			Following->AbortMove(*this, FPathFollowingResultFlags::ForcedScript, EnemyMoveId);
+		}
+		EnemyMoveId = FAIRequestID::InvalidRequest;
+		EnemyPathFollowing.Reset();
+		FinishMove();
+		SetActorTickEnabled(false);
+	}
+}
+
+void AAscCombatEncounter::ResolveEnemyAttack()
+{
+	AAscBaseCharacter* Enemy = GetActiveCharacter();
+	if (IsCombatantAlive(Enemy) && IsCombatantAlive(Participants[0]))
+	{
+		Enemy->SendBasicAttackEvent(*Participants[0]);
+	}
+	// An animated attack will release the turn in FinishAttack.
+	if (!bResolvingAttack && ActiveIndex > 0 && GetActiveCharacter() == Enemy)
+	{
+		AdvanceTurn();
+	}
+}
+
+void AAscCombatEncounter::FinishEncounter(EAscEncounterResult Result)
+{
+	ClearEncounter();
+	OnEncounterFinished.Broadcast(Result);
+}
+
+void AAscCombatEncounter::ClearEncounter()
+{
+	StopEnemyApproach();
 	GetWorldTimerManager().ClearTimer(TurnTimer);
 	for (AAscBaseCharacter* Character : Participants)
 	{
@@ -143,8 +253,9 @@ void AAscCombatEncounter::FinishEncounter()
 bool AAscCombatEncounter::CanAttack(const AActor& Attacker, const AActor& Target, int32 Cost) const
 {
 	const AAscBaseCharacter* Combatant = Cast<AAscBaseCharacter>(&Target);
-	return ActiveIndex == 0 && GetActiveCharacter() == &Attacker && !bMoving && !bResolvingAttack &&
-		ActionPoints >= Cost && IsCombatantAlive(Combatant) && Combatant->GetCombatEncounter() == this;
+	return GetActiveCharacter() == &Attacker && IsCombatantAlive(GetActiveCharacter()) && !bMoving && !bResolvingAttack &&
+		ActionPoints >= Cost && IsCombatantAlive(Combatant) && Combatant->GetCombatEncounter() == this &&
+		((ActiveIndex == 0) != (Combatant == Participants[0]));
 }
 
 bool AAscCombatEncounter::BeginAttack(const AActor& Attacker, const AActor& Target, int32 Cost)
@@ -164,22 +275,42 @@ void AAscCombatEncounter::FinishAttack(int32 Cost, bool bCommitted)
 	if (!bCommitted)
 	{
 		ActionPoints += Cost;
+	}
+	HandleCombatantDeath();
+	if (ActiveIndex > 0)
+	{
+		AdvanceTurn();
+	}
+	else if (ActiveIndex == 0)
+	{
+		BroadcastBudget();
+	}
+}
+
+void AAscCombatEncounter::HandleCombatantDeath()
+{
+	if (bResolvingAttack || ActiveIndex == INDEX_NONE)
+	{
+		return;
+	}
+	if (!IsCombatantAlive(Participants[0]))
+	{
+		FinishEncounter(EAscEncounterResult::Defeat);
 		return;
 	}
 	for (int32 Index = 1; Index < Participants.Num(); ++Index)
 	{
 		if (IsCombatantAlive(Participants[Index]))
 		{
-			BroadcastBudget();
 			return;
 		}
 	}
-	FinishEncounter();
+	FinishEncounter(EAscEncounterResult::Victory);
 }
 
 bool AAscCombatEncounter::CanMove(const AActor& Mover, double PathLength) const
 {
-	return ActiveIndex == 0 && GetActiveCharacter() == &Mover && !bMoving && !bResolvingAttack &&
+	return GetActiveCharacter() == &Mover && !bMoving && !bResolvingAttack &&
 		RemainingMovement > 0.0 && PathLength <= RemainingMovement;
 }
 

@@ -79,5 +79,6 @@ void AAscCompanion::BeginPlay()
 void AAscCompanion::InitAbilityActorInfo()
 {
 	AbilitySystemComponent->InitAbilityActorInfo(this, this);
+	InitializeTurnAttributes();
 	Cast<UAscAbilitySystemComponent>(AbilitySystemComponent)->AbilityActorInfoSet();
 }
