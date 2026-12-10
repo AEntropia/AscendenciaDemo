@@ -3,6 +3,7 @@
 #include "AbilitySystemComponent.h"
 #include "AbilitySystem/AscAbilitySystemComponent.h"
 #include "AI/Navigation/NavigationTypes.h"
+#include "Ascendencia/Ascendencia.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Particles/ParticleSystemComponent.h"
@@ -30,6 +31,30 @@ AAscPlayerCharacter::AAscPlayerCharacter()
 
 	RightPower = CreateDefaultSubobject<UParticleSystemComponent>(TEXT("RightPower"));
 	RightPower->SetupAttachment(GetMesh(), FName("RightPowerSocket"));
+	
+	GetMesh()->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
+	GetMesh()->SetRenderCustomDepth(false);
+	GetMesh()->SetCustomDepthStencilValue(CUSTOM_DEPTH_GREEN);
+}
+
+void AAscPlayerCharacter::HighlightActor()
+{
+	CustomDepthOn();
+}
+
+void AAscPlayerCharacter::UnHighlightActor()
+{
+	CustomDepthOff();
+}
+
+void AAscPlayerCharacter::CustomDepthOn()
+{
+	//GetMesh()->SetRenderCustomDepth(true);
+}
+
+void AAscPlayerCharacter::CustomDepthOff()
+{
+	//GetMesh()->SetRenderCustomDepth(false);
 }
 
 void AAscPlayerCharacter::PossessedBy(AController* NewController)

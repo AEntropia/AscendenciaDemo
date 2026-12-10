@@ -16,6 +16,13 @@ enum class EAscEncounterResult : uint8
 	Defeat
 };
 
+UENUM(BlueprintType)
+enum class EAscEncounterEntryMode : uint8
+{
+	Normal,
+	PlayerSurprise
+};
+
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FAscEncounterFinished, EAscEncounterResult, Result);
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FAscTurnBudgetChanged, AAscBaseCharacter*, ActiveCharacter,
@@ -31,6 +38,9 @@ public:
 	virtual void Tick(float DeltaSeconds) override;
 	UFUNCTION(BlueprintCallable, Category = "Combat")
 	bool StartEncounter(AAscPlayerCharacter* Player);
+
+	UFUNCTION(BlueprintCallable, Category = "Combat")
+	bool StartEncounterWithMode(AAscPlayerCharacter* Player, EAscEncounterEntryMode EntryMode);
 
 	UFUNCTION(BlueprintCallable, Category = "Combat")
 	bool EndTurn();
@@ -70,20 +80,30 @@ private:
 	UPROPERTY(EditAnywhere, Category = "Turn", meta = (ClampMin = "1", Units = "cm"))
 	float CentimetersPerMovementPoint = 150.f;
 
+	UPROPERTY(EditAnywhere, Category = "Turn", meta = (ClampMin = "0", Units = "s"))
+	float SurpriseTurnDelay = 0.9f;
+
+	UPROPERTY(EditAnywhere, Category = "Turn")
+	FText EnemySurprisedMessage = NSLOCTEXT("AscCombat", "EnemySurprised", "O inimigo está surpreso!");
+
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<AAscBaseCharacter>> Participants;
 
 	int32 ActiveIndex = INDEX_NONE;
 	int32 ActionPoints = 0;
 	double RemainingMovement = 0.0;
+	int32 BonusPlayerTurns = 0;
 	bool bResolvingAttack = false;
 	bool bMoving = false;
+	bool bWaitingForSurpriseTurn = false;
 	FTimerHandle TurnTimer;
 	TWeakObjectPtr<UPathFollowingComponent> EnemyPathFollowing;
 	FAIRequestID EnemyMoveId = FAIRequestID::InvalidRequest;
 	FVector LastEnemyLocation = FVector::ZeroVector;
 
+	bool HasLivingEnemy() const;
 	void StartTurn(int32 Index);
+	void ResumeSurpriseTurn();
 	void AdvanceTurn();
 	void PlayEnemyTurn();
 	void StopEnemyApproach();

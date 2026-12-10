@@ -12,6 +12,9 @@ class UInputMappingContext;
 class UInputAction;
 class AAscCRPGCameraRig;
 class AAscEnemy;
+class AAscClue;
+class AAscSecretPassage;
+class UAscClueMessage;
 class AAscCombatEncounter;
 class UPathFollowingComponent;
 struct FAIMoveRequest;
@@ -34,6 +37,9 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "Combat")
 	void EndCombatTurn();
+	UFUNCTION(BlueprintPure, Category="Exploration")
+	bool HasDiscoveredClue(FName Id) const { return DiscoveredClues.Contains(Id); }
+	void ShowStatusMessage(const FText& Text, float DurationSeconds = 2.5f);
 protected:
     	virtual void BeginPlay() override;
 		virtual void SetupInputComponent() override;
@@ -116,7 +122,23 @@ private:
 
 	//Highlight
 	void CursorTrace();
-	TScriptInterface<ISelectableInterface> LastActor;
-	TScriptInterface<ISelectableInterface> ThisActor;
+	TWeakObjectPtr<AActor> HoveredActor;
+	TWeakObjectPtr<AAscClue> PendingClue;
+	TWeakObjectPtr<AAscSecretPassage> PendingPassage;
+	TSet<FName> DiscoveredClues;
+	UPROPERTY(Transient)
+	TObjectPtr<UAscClueMessage> ClueMessage;
+	FText CurrentClueText;
+	bool bClueMessageAtTop = false;
+	FText Observation;
+	FText StatusMessage;
+	FTimerHandle StatusMessageTimer;
+	bool IsPassageAvailable(const AAscSecretPassage& Passage) const;
+	void RequestInspection(AAscClue& Clue);
+	void InspectIfInReach(AAscClue& Clue);
+	void RequestPassageInteraction(AAscSecretPassage& Passage);
+	void OpenPassageIfInReach(AAscSecretPassage& Passage);
+	void ClearStatusMessage();
+	void SetClueText(const FText& Text, bool bTopOfScreen = false);
 	
 };

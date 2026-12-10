@@ -23,6 +23,10 @@
 #include "GameFramework/Pawn.h"
 #include "InputActionValue.h"
 #include "Interaction/SelectableInterface.h"
+#include "Interaction/AscClue.h"
+#include "Interaction/AscSecretPassage.h"
+#include "TimerManager.h"
+#include "UI/Widget/AscClueMessage.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogAscendenciaInput, Log, All);
 
@@ -133,13 +137,26 @@ void AAscPlayerCharacterController::OnGameplayClickStarted()
 	}
 
 	CancelTrackedMove();
+	Observation = FText::GetEmpty();
 
 	FHitResult Hit;
 	if (!GetHitResultUnderCursorByChannel(UEngineTypes::ConvertToTraceType(ECC_Visibility), false, Hit) || !Hit.bBlockingHit)
 	{
 		return;
 	}
-
+	if (AAscClue* Clue = Cast<AAscClue>(Hit.GetActor()))
+	{
+		RequestInspection(*Clue);
+		return;
+	}
+	if (AAscSecretPassage* Passage = Cast<AAscSecretPassage>(Hit.GetActor()))
+	{
+		if (IsPassageAvailable(*Passage))
+		{
+			RequestPassageInteraction(*Passage);
+			return;
+		}
+	}
 	if (AAscEnemy* Enemy = Cast<AAscEnemy>(Hit.GetActor()))
 	{
 		RequestBasicAttack(*Enemy);
@@ -242,10 +259,23 @@ void AAscPlayerCharacterController::OnTrackedMoveFinished(FAIRequestID RequestId
 	}
 
 	AAscEnemy* Enemy = PendingAttackTarget.Get();
+	AAscClue* Clue = PendingClue.Get();
+	AAscSecretPassage* Passage = PendingPassage.Get();
+	PendingClue.Reset();
+	PendingPassage.Reset();
 	PendingAttackTarget.Reset();
 	TrackedMoveRequestId = FAIRequestID::InvalidRequest;
 	UpdateCombatMovement();
 	ReleaseCombatMovement();
+
+	if (Result.IsSuccess() && Clue)
+	{
+		InspectIfInReach(*Clue);
+	}
+	if (Result.IsSuccess() && Passage)
+	{
+		OpenPassageIfInReach(*Passage);
+	}
 
 	AAscPlayerCharacter* Attacker = Cast<AAscPlayerCharacter>(GetPawn());
 	const UAscBasicAttackAbility* Ability = Attacker ? Attacker->GetBasicAttackAbilityDefaults() : nullptr;
@@ -258,6 +288,8 @@ void AAscPlayerCharacterController::OnTrackedMoveFinished(FAIRequestID RequestId
 void AAscPlayerCharacterController::CancelTrackedMove()
 {
 	const FAIRequestID CanceledRequest = TrackedMoveRequestId;
+	PendingClue.Reset();
+	PendingPassage.Reset();
 	PendingAttackTarget.Reset();
 	TrackedMoveRequestId = FAIRequestID::InvalidRequest;
 	UpdateCombatMovement();
@@ -302,62 +334,247 @@ void AAscPlayerCharacterController::EndCombatTurn()
 	}
 }
 
+void AAscPlayerCharacterController::RequestInspection(AAscClue& Clue)
+{
+	const AAscPlayerCharacter* PlayerCharacter = Cast<AAscPlayerCharacter>(GetPawn());
+	if (!PlayerCharacter || PlayerCharacter->IsDead() || PlayerCharacter->GetCombatEncounter() || Clue.ClueId.IsNone())
+	{
+		return;
+	}
+	StopMovement();
+	const FVector Start = PlayerCharacter->GetNavAgentLocation();
+	if (Clue.CanInspectFrom(Start))
+	{
+		InspectIfInReach(Clue);
+		return;
+	}
+	UNavigationSystemV1* Navigation = FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld());
+	const ANavigationData* NavData = Navigation ? Navigation->GetNavDataForProps(PlayerCharacter->GetNavAgentPropertiesRef(), Start) : nullptr;
+	if (!NavData)
+	{
+		return;
+	}
+	const FVector Center = Clue.GetActorLocation();
+	FVector NearSide = (Start - Center).GetSafeNormal2D();
+	if (NearSide.IsNearlyZero())
+	{
+		NearSide = FVector::ForwardVector;
+	}
+	for (float Angle : {0.f, 45.f, -45.f, 90.f, -90.f, 135.f, -135.f, 180.f})
+	{
+		const FVector Point = Center + NearSide.RotateAngleAxis(Angle, FVector::UpVector) * Clue.InspectionDistance * 0.75f;
+		FNavLocation Goal;
+		if (!Navigation->ProjectPointToNavigation(Point, Goal, NavigationProjectionExtent, NavData) ||
+			!Clue.CanInspectFrom(Goal.Location))
+		{
+			continue;
+		}
+		FPathFindingQuery Query(PlayerCharacter, *NavData, Start, Goal.Location);
+		Query.SetAllowPartialPaths(false);
+		FAIMoveRequest Move(Goal.Location);
+		Move.SetAcceptanceRadius(3.f);
+		Move.SetReachTestIncludesAgentRadius(false);
+		if (StartTrackedMove(Move, Navigation->FindPathSync(Query), nullptr))
+		{
+			PendingClue = &Clue;
+			return;
+		}
+	}
+}
+
+void AAscPlayerCharacterController::InspectIfInReach(AAscClue& Clue)
+{
+	const AAscPlayerCharacter* PlayerCharacter = Cast<AAscPlayerCharacter>(GetPawn());
+	if (PlayerCharacter && !PlayerCharacter->IsDead() && !PlayerCharacter->GetCombatEncounter() && Clue.CanInspectFrom(PlayerCharacter->GetNavAgentLocation()))
+	{
+		DiscoveredClues.Add(Clue.ClueId);
+		Observation = Clue.Observation;
+		if (StatusMessage.IsEmpty())
+		{
+			SetClueText(Observation);
+		}
+	}
+}
+
+bool AAscPlayerCharacterController::IsPassageAvailable(const AAscSecretPassage& Passage) const
+{
+	return !Passage.IsOpened() && (Passage.RequiredClueId.IsNone() || HasDiscoveredClue(Passage.RequiredClueId));
+}
+
+void AAscPlayerCharacterController::RequestPassageInteraction(AAscSecretPassage& Passage)
+{
+	const AAscPlayerCharacter* PlayerCharacter = Cast<AAscPlayerCharacter>(GetPawn());
+	if (!PlayerCharacter || PlayerCharacter->IsDead() || PlayerCharacter->GetCombatEncounter() || !IsPassageAvailable(Passage))
+	{
+		return;
+	}
+	StopMovement();
+	const FVector Start = PlayerCharacter->GetNavAgentLocation();
+	if (Passage.CanInteractFrom(Start))
+	{
+		OpenPassageIfInReach(Passage);
+		return;
+	}
+	UNavigationSystemV1* Navigation = FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld());
+	const ANavigationData* NavData = Navigation ? Navigation->GetNavDataForProps(PlayerCharacter->GetNavAgentPropertiesRef(), Start) : nullptr;
+	if (!NavData)
+	{
+		return;
+	}
+	const FVector Center = Passage.GetInteractionLocation();
+	FVector NearSide = (Start - Center).GetSafeNormal2D();
+	if (NearSide.IsNearlyZero())
+	{
+		NearSide = FVector::ForwardVector;
+	}
+	for (float RadiusScale : {0.75f, 0.9f})
+	{
+		for (float Angle : {0.f, 45.f, -45.f, 90.f, -90.f, 135.f, -135.f, 180.f})
+		{
+			const FVector Point = Center + NearSide.RotateAngleAxis(Angle, FVector::UpVector) * Passage.InteractionDistance * RadiusScale;
+			FNavLocation Goal;
+			if (!Navigation->ProjectPointToNavigation(Point, Goal, NavigationProjectionExtent, NavData) ||
+				!Passage.CanInteractFrom(Goal.Location))
+			{
+				continue;
+			}
+			FPathFindingQuery Query(PlayerCharacter, *NavData, Start, Goal.Location);
+			Query.SetAllowPartialPaths(false);
+			FAIMoveRequest Move(Goal.Location);
+			Move.SetAcceptanceRadius(3.f);
+			Move.SetReachTestIncludesAgentRadius(false);
+			if (StartTrackedMove(Move, Navigation->FindPathSync(Query), nullptr))
+			{
+				PendingPassage = &Passage;
+				return;
+			}
+		}
+	}
+}
+
+void AAscPlayerCharacterController::OpenPassageIfInReach(AAscSecretPassage& Passage)
+{
+	const AAscPlayerCharacter* PlayerCharacter = Cast<AAscPlayerCharacter>(GetPawn());
+	if (PlayerCharacter && !PlayerCharacter->IsDead() && !PlayerCharacter->GetCombatEncounter() &&
+		IsPassageAvailable(Passage) && Passage.CanInteractFrom(PlayerCharacter->GetNavAgentLocation()))
+	{
+		Passage.Open();
+		Observation = Passage.OpenObservation;
+		if (StatusMessage.IsEmpty())
+		{
+			SetClueText(Observation);
+		}
+	}
+}
+
+void AAscPlayerCharacterController::ShowStatusMessage(const FText& Text, float DurationSeconds)
+{
+	StatusMessage = Text;
+	GetWorldTimerManager().ClearTimer(StatusMessageTimer);
+	if (!StatusMessage.IsEmpty() && DurationSeconds > 0.f)
+	{
+		GetWorldTimerManager().SetTimer(StatusMessageTimer, this, &AAscPlayerCharacterController::ClearStatusMessage, DurationSeconds, false);
+	}
+	if (!StatusMessage.IsEmpty())
+	{
+		SetClueText(StatusMessage, true);
+	}
+}
+
+void AAscPlayerCharacterController::ClearStatusMessage()
+{
+	StatusMessage = FText::GetEmpty();
+	SetClueText(FText::GetEmpty(), false);
+}
+
+void AAscPlayerCharacterController::SetClueText(const FText& Text, bool bTopOfScreen)
+{
+	if (CurrentClueText.EqualTo(Text) && bClueMessageAtTop == bTopOfScreen)
+	{
+		return;
+	}
+	CurrentClueText = Text;
+	if (!ClueMessage)
+	{
+		ClueMessage = CreateWidget<UAscClueMessage>(this);
+		ClueMessage->AddToViewport(50);
+		bClueMessageAtTop = !bTopOfScreen;
+	}
+	if (bClueMessageAtTop != bTopOfScreen)
+	{
+		bClueMessageAtTop = bTopOfScreen;
+		if (bTopOfScreen)
+		{
+			ClueMessage->SetAnchorsInViewport(FAnchors(0.5f, 0.08f));
+			ClueMessage->SetAlignmentInViewport(FVector2D(0.5f, 0.f));
+		}
+		else
+		{
+			ClueMessage->SetAnchorsInViewport(FAnchors(0.5f, 0.88f));
+			ClueMessage->SetAlignmentInViewport(FVector2D(0.5f, 1.f));
+		}
+	}
+	ClueMessage->ShowText(Text);
+}
+
 void AAscPlayerCharacterController::CursorTrace()
 {
-	FHitResult CursorHit;
-	GetHitResultUnderCursor(ECC_Visibility, false, CursorHit);
-	if (!CursorHit.bBlockingHit) return;
-	
-	LastActor = ThisActor;
-	ThisActor = CursorHit.GetActor();
-	
-	/**
-	* Line trace from cursor. There are several scenarios
-	* A. LastActor is null && ThisActor is null
-	*	- Do nothing
-	* B. LastActor is null && ThisActor is valid
-	*	- Highlight ThisActor
-	* C. LastActor is Valid && ThisActor is null
-	*	- UnHilight LastActor
-	* D. Both actor are valid, but LastActor != ThisActor
-	*	- UnHilight LastActor, and Highlight ThisActor
-	* E. Both actors are valid, and are the same actor
-	*	- Do nothing
-	*/
-	
-	if (LastActor == nullptr)
+	FHitResult Hit;
+	GetHitResultUnderCursor(ECC_Visibility, false, Hit);
+	AActor* Hover = Hit.GetActor();
+	AAscClue* Clue = Cast<AAscClue>(Hover);
+	AAscSecretPassage* Passage = Cast<AAscSecretPassage>(Hover);
+	const AAscPlayerCharacter* PlayerCharacter = Cast<AAscPlayerCharacter>(GetPawn());
+	const bool bCanExplore = PlayerCharacter && !PlayerCharacter->IsDead() && !PlayerCharacter->GetCombatEncounter();
+	if (!bCanExplore)
 	{
-		if (ThisActor != nullptr)
+		Observation = FText::GetEmpty();
+		if (Clue)
 		{
-			//Case B
-			ThisActor->HighlightActor();
+			Clue = nullptr;
+			Hover = nullptr;
 		}
-		else
+		if (Passage)
 		{
-			//Case A
+			Passage = nullptr;
+			Hover = nullptr;
 		}
 	}
-	else
+	else if (Passage && !IsPassageAvailable(*Passage))
 	{
-		if (ThisActor == nullptr)
+		Passage = nullptr;
+		Hover = nullptr;
+	}
+	if (HoveredActor.Get() != Hover)
+	{
+		if (ISelectableInterface* Old = Cast<ISelectableInterface>(HoveredActor.Get()))
 		{
-			//Case C
-			LastActor->UnHighlightActor();
+			Old->UnHighlightActor();
 		}
-		else
+		HoveredActor = Hover;
+		if (ISelectableInterface* New = Cast<ISelectableInterface>(Hover))
 		{
-			if (LastActor != ThisActor)
-			{
-				//Case D
-				LastActor->UnHighlightActor();
-				ThisActor->HighlightActor();
-			}
-			else
-			{
-				//Case E
-			}
+			New->HighlightActor();
 		}
 	}
+	const bool bShowingStatus = !StatusMessage.IsEmpty();
+	FText DisplayedText = StatusMessage;
+	if (!bShowingStatus)
+	{
+		if (!Observation.IsEmpty())
+		{
+			DisplayedText = Observation;
+		}
+		else if (Clue)
+		{
+			DisplayedText = Clue->Prompt;
+		}
+		else if (Passage)
+		{
+			DisplayedText = Passage->Prompt;
+		}
+	}
+	SetClueText(DisplayedText, bShowingStatus);
 }
 
 void AAscPlayerCharacterController::OnCameraZoomTriggered(const FInputActionValue& Value)
@@ -428,6 +645,7 @@ void AAscPlayerCharacterController::PlayerTick(float DeltaTime)
 void AAscPlayerCharacterController::EndPlay(
 	const EEndPlayReason::Type EndPlayReason)
 {
+	GetWorldTimerManager().ClearTimer(StatusMessageTimer);
 	CancelTrackedMove();
 	PathFollowingComponent->OnRequestFinished.RemoveAll(this);
 	if (UEnhancedInputLocalPlayerSubsystem* InputSubsystem = ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(GetLocalPlayer()))

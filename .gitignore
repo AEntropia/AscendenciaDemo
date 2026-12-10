@@ -7,7 +7,6 @@ Build
 .vscode
 .vs
 .idea
-.cache
 *.VC.db
 *.opensdf
 *.opendb
@@ -23,4 +22,8 @@ Content/Assets/AnimalVarietyPack/
 Content/Assets/Atris_swords/
 Content/Assets/Fab/
 Content/UnrealBucket/
+Content/MedievalDungeon/
 UB_FreePack.png
+
+# Local asset tests
+Content/Tests/

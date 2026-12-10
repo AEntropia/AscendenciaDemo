@@ -9,6 +9,7 @@
 #include "Character/AscEnemy.h"
 #include "Character/AscPlayerCharacter.h"
 #include "GameFramework/PlayerController.h"
+#include "Player/AscPlayerCharacterController.h"
 #include "UI/HUD/AscHUD.h"
 #include "TimerManager.h"
 
@@ -35,6 +36,11 @@ void AAscCombatEncounter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 }
 
 bool AAscCombatEncounter::StartEncounter(AAscPlayerCharacter* Player)
+{
+	return StartEncounterWithMode(Player, EAscEncounterEntryMode::Normal);
+}
+
+bool AAscCombatEncounter::StartEncounterWithMode(AAscPlayerCharacter* Player, EAscEncounterEntryMode EntryMode)
 {
 	if (!HasAuthority() || ActiveIndex != INDEX_NONE || !IsCombatantAlive(Player) || Player->GetCombatEncounter())
 	{
@@ -71,6 +77,8 @@ bool AAscCombatEncounter::StartEncounter(AAscPlayerCharacter* Player)
 			HUD->InitOverlay(PC, PC->PlayerState, Player->GetAbilitySystemComponent(), Player->GetAttributeSet());
 		}
 	}
+	BonusPlayerTurns = (EntryMode == EAscEncounterEntryMode::PlayerSurprise) ? 1 : 0;
+	bWaitingForSurpriseTurn = false;
 	StartTurn(0);
 	return true;
 }
@@ -82,12 +90,24 @@ AAscBaseCharacter* AAscCombatEncounter::GetActiveCharacter() const
 
 bool AAscCombatEncounter::EndTurn()
 {
-	if (ActiveIndex != 0 || bMoving || bResolvingAttack)
+	if (ActiveIndex != 0 || bMoving || bResolvingAttack || bWaitingForSurpriseTurn)
 	{
 		return false;
 	}
 	AdvanceTurn();
 	return true;
+}
+
+bool AAscCombatEncounter::HasLivingEnemy() const
+{
+	for (int32 Index = 1; Index < Participants.Num(); ++Index)
+	{
+		if (IsCombatantAlive(Participants[Index]))
+		{
+			return true;
+		}
+	}
+	return false;
 }
 
 void AAscCombatEncounter::StartTurn(int32 Index)
@@ -103,6 +123,26 @@ void AAscCombatEncounter::StartTurn(int32 Index)
 	BroadcastBudget();
 }
 
+void AAscCombatEncounter::ResumeSurpriseTurn()
+{
+	bWaitingForSurpriseTurn = false;
+	if (ActiveIndex == INDEX_NONE || !Participants.IsValidIndex(0))
+	{
+		return;
+	}
+	if (!IsCombatantAlive(Participants[0]))
+	{
+		FinishEncounter(EAscEncounterResult::Defeat);
+		return;
+	}
+	if (!HasLivingEnemy())
+	{
+		FinishEncounter(EAscEncounterResult::Victory);
+		return;
+	}
+	StartTurn(0);
+}
+
 void AAscCombatEncounter::AdvanceTurn()
 {
 	if (ActiveIndex == INDEX_NONE)
@@ -111,6 +151,25 @@ void AAscCombatEncounter::AdvanceTurn()
 	}
 	if (IsCombatantAlive(Participants[0]))
 	{
+		if (ActiveIndex == 0 && BonusPlayerTurns > 0 && HasLivingEnemy())
+		{
+			--BonusPlayerTurns;
+			bWaitingForSurpriseTurn = true;
+			if (AAscPlayerCharacterController* PC = Cast<AAscPlayerCharacterController>(Participants[0]->GetController()))
+			{
+				PC->ShowStatusMessage(EnemySurprisedMessage, 2.5f);
+			}
+			if (SurpriseTurnDelay > 0.f)
+			{
+				GetWorldTimerManager().SetTimer(
+					TurnTimer, this, &AAscCombatEncounter::ResumeSurpriseTurn, SurpriseTurnDelay, false);
+			}
+			else
+			{
+				ResumeSurpriseTurn();
+			}
+			return;
+		}
 		for (int32 Step = 1; Step <= Participants.Num(); ++Step)
 		{
 			const int32 Index = (ActiveIndex + Step) % Participants.Num();
@@ -242,8 +301,10 @@ void AAscCombatEncounter::ClearEncounter()
 	ActiveIndex = INDEX_NONE;
 	ActionPoints = 0;
 	RemainingMovement = 0.0;
+	BonusPlayerTurns = 0;
 	bResolvingAttack = false;
 	bMoving = false;
+	bWaitingForSurpriseTurn = false;
 	if (bWasActive)
 	{
 		BroadcastBudget();
@@ -254,7 +315,7 @@ bool AAscCombatEncounter::CanAttack(const AActor& Attacker, const AActor& Target
 {
 	const AAscBaseCharacter* Combatant = Cast<AAscBaseCharacter>(&Target);
 	return GetActiveCharacter() == &Attacker && IsCombatantAlive(GetActiveCharacter()) && !bMoving && !bResolvingAttack &&
-		ActionPoints >= Cost && IsCombatantAlive(Combatant) && Combatant->GetCombatEncounter() == this &&
+		!bWaitingForSurpriseTurn && ActionPoints >= Cost && IsCombatantAlive(Combatant) && Combatant->GetCombatEncounter() == this &&
 		((ActiveIndex == 0) != (Combatant == Participants[0]));
 }
 
@@ -310,7 +371,7 @@ void AAscCombatEncounter::HandleCombatantDeath()
 
 bool AAscCombatEncounter::CanMove(const AActor& Mover, double PathLength) const
 {
-	return GetActiveCharacter() == &Mover && !bMoving && !bResolvingAttack &&
+	return GetActiveCharacter() == &Mover && !bMoving && !bResolvingAttack && !bWaitingForSurpriseTurn &&
 		RemainingMovement > 0.0 && PathLength <= RemainingMovement;
 }
 
