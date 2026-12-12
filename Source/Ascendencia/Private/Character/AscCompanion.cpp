@@ -9,6 +9,7 @@
 
 AAscCompanion::AAscCompanion()
 {
+	Prompt = NSLOCTEXT("AscDialogue", "Talk", "Conversar");
 	GetMesh()->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
 	GetMesh()->SetRenderCustomDepth(false);
 	GetMesh()->SetCustomDepthStencilValue(CUSTOM_DEPTH_BLUE);
@@ -17,6 +18,11 @@ AAscCompanion::AAscCompanion()
 	AbilitySystemComponent = CreateDefaultSubobject<UAscAbilitySystemComponent>("AbilitySystemComponent");
     
     AttributeSet = CreateDefaultSubobject<UAscAttributeSet>("AttributeSet");
+}
+
+UAscDialogueData* AAscCompanion::GetAvailableDialogue() const
+{
+	return IsDead() || GetCombatEncounter() ? nullptr : Dialogue.Get();
 }
 
 void AAscCompanion::HighlightActor()

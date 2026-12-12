@@ -24,6 +24,7 @@
 #include "InputActionValue.h"
 #include "Interaction/SelectableInterface.h"
 #include "Interaction/AscClue.h"
+#include "Dialogue/AscDialogueParticipant.h"
 #include "Interaction/AscSecretPassage.h"
 #include "TimerManager.h"
 #include "UI/Widget/AscClueMessage.h"
@@ -131,7 +132,7 @@ void AAscPlayerCharacterController::SetupInputComponent()
 void AAscPlayerCharacterController::OnGameplayClickStarted()
 {
 	APawn* ControlledPawn = GetPawn();
-	if (!IsLocalController() || !ControlledPawn || IsMoveInputIgnored() || bIsRotatingCamera)
+	if (!IsLocalController() || !ControlledPawn || IsMoveInputIgnored() || bIsRotatingCamera || IsDialogueActive())
 	{
 		return;
 	}
@@ -142,6 +143,12 @@ void AAscPlayerCharacterController::OnGameplayClickStarted()
 	FHitResult Hit;
 	if (!GetHitResultUnderCursorByChannel(UEngineTypes::ConvertToTraceType(ECC_Visibility), false, Hit) || !Hit.bBlockingHit)
 	{
+		return;
+	}
+	if (const auto* Participant = Cast<IAscDialogueParticipant>(Hit.GetActor());
+		Participant && (Participant->GetAvailableDialogue() || !Cast<AAscBaseCharacter>(Hit.GetActor())))
+	{
+		RequestDialogue(Hit.GetActor());
 		return;
 	}
 	if (AAscClue* Clue = Cast<AAscClue>(Hit.GetActor()))
@@ -261,12 +268,19 @@ void AAscPlayerCharacterController::OnTrackedMoveFinished(FAIRequestID RequestId
 	AAscEnemy* Enemy = PendingAttackTarget.Get();
 	AAscClue* Clue = PendingClue.Get();
 	AAscSecretPassage* Passage = PendingPassage.Get();
+	AActor* NPC = PendingDialogueNPC.Get();
+	PendingDialogueNPC.Reset();
 	PendingClue.Reset();
 	PendingPassage.Reset();
 	PendingAttackTarget.Reset();
 	TrackedMoveRequestId = FAIRequestID::InvalidRequest;
 	UpdateCombatMovement();
 	ReleaseCombatMovement();
+
+	if (Result.IsSuccess() && NPC)
+	{
+		BeginDialogueIfInReach(*NPC);
+	}
 
 	if (Result.IsSuccess() && Clue)
 	{
@@ -288,6 +302,7 @@ void AAscPlayerCharacterController::OnTrackedMoveFinished(FAIRequestID RequestId
 void AAscPlayerCharacterController::CancelTrackedMove()
 {
 	const FAIRequestID CanceledRequest = TrackedMoveRequestId;
+	PendingDialogueNPC.Reset();
 	PendingClue.Reset();
 	PendingPassage.Reset();
 	PendingAttackTarget.Reset();
@@ -326,6 +341,10 @@ void AAscPlayerCharacterController::ReleaseCombatMovement()
 
 void AAscPlayerCharacterController::EndCombatTurn()
 {
+	if (IsDialogueActive())
+	{
+		return;
+	}
 	const AAscPlayerCharacter* ControlledCharacter = Cast<AAscPlayerCharacter>(GetPawn());
 	if (AAscCombatEncounter* Encounter = ControlledCharacter ? ControlledCharacter->GetCombatEncounter() : nullptr)
 	{
@@ -519,15 +538,25 @@ void AAscPlayerCharacterController::SetClueText(const FText& Text, bool bTopOfSc
 
 void AAscPlayerCharacterController::CursorTrace()
 {
+	if (IsDialogueActive())
+	{
+		return;
+	}
 	FHitResult Hit;
 	GetHitResultUnderCursor(ECC_Visibility, false, Hit);
 	AActor* Hover = Hit.GetActor();
 	AAscClue* Clue = Cast<AAscClue>(Hover);
+	const auto* Participant = Cast<IAscDialogueParticipant>(Hover);
 	AAscSecretPassage* Passage = Cast<AAscSecretPassage>(Hover);
 	const AAscPlayerCharacter* PlayerCharacter = Cast<AAscPlayerCharacter>(GetPawn());
 	const bool bCanExplore = PlayerCharacter && !PlayerCharacter->IsDead() && !PlayerCharacter->GetCombatEncounter();
 	if (!bCanExplore)
 	{
+		if (Participant && !Cast<AAscBaseCharacter>(Hover))
+		{
+			Hover = nullptr;
+		}
+		Participant = nullptr;
 		Observation = FText::GetEmpty();
 		if (Clue)
 		{
@@ -569,6 +598,10 @@ void AAscPlayerCharacterController::CursorTrace()
 		{
 			DisplayedText = Clue->Prompt;
 		}
+		else if (Participant && Participant->GetAvailableDialogue())
+		{
+			DisplayedText = Participant->GetDialoguePrompt();
+		}
 		else if (Passage)
 		{
 			DisplayedText = Passage->Prompt;
@@ -579,6 +612,10 @@ void AAscPlayerCharacterController::CursorTrace()
 
 void AAscPlayerCharacterController::OnCameraZoomTriggered(const FInputActionValue& Value)
 {
+	if (IsDialogueActive())
+	{
+		return;
+	}
 	if (IsValid(CameraRig))
 	{
 		CameraRig->AddZoomInput(Value.Get<float>());
@@ -634,6 +671,7 @@ void AAscPlayerCharacterController::UpdateCameraManager(
 void AAscPlayerCharacterController::PlayerTick(float DeltaTime)
 {
 	Super::PlayerTick(DeltaTime);
+	UpdateDialogueState();
 	if (MovementEncounter.IsValid() && !UpdateCombatMovement())
 	{
 		CancelTrackedMove();
@@ -645,6 +683,7 @@ void AAscPlayerCharacterController::PlayerTick(float DeltaTime)
 void AAscPlayerCharacterController::EndPlay(
 	const EEndPlayReason::Type EndPlayReason)
 {
+	EndDialogue();
 	GetWorldTimerManager().ClearTimer(StatusMessageTimer);
 	CancelTrackedMove();
 	PathFollowingComponent->OnRequestFinished.RemoveAll(this);
@@ -663,6 +702,7 @@ void AAscPlayerCharacterController::EndPlay(
 
 void AAscPlayerCharacterController::OnUnPossess()
 {
+	EndDialogue();
 	CancelTrackedMove();
 	Super::OnUnPossess();
 }
@@ -670,6 +710,10 @@ void AAscPlayerCharacterController::OnUnPossess()
 void AAscPlayerCharacterController::OnCameraPanTriggered(
 	const FInputActionValue& Value)
 {
+	if (IsDialogueActive())
+	{
+		return;
+	}
 	if (IsValid(CameraRig))
 	{
 		CameraRig->SetPanInput(Value.Get<FVector2D>());
@@ -686,6 +730,10 @@ void AAscPlayerCharacterController::OnCameraPanFinished()
 
 void AAscPlayerCharacterController::OnCameraFocusStarted()
 {
+	if (IsDialogueActive())
+	{
+		return;
+	}
 	if (IsValid(CameraRig))
 	{
 		CameraRig->FocusOnPlayer();
@@ -694,6 +742,10 @@ void AAscPlayerCharacterController::OnCameraFocusStarted()
 
 void AAscPlayerCharacterController::OnCameraRotateStarted()
 {
+	if (IsDialogueActive())
+	{
+		return;
+	}
 	if (!IsLocalController() || !IsValid(CameraRig) || bIsRotatingCamera)
 	{
 		return;

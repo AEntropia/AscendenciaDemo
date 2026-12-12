@@ -13,6 +13,8 @@ class UInputAction;
 class AAscCRPGCameraRig;
 class AAscEnemy;
 class AAscClue;
+class UAscDialogueData;
+class UAscDialogueWidget;
 class AAscSecretPassage;
 class UAscClueMessage;
 class AAscCombatEncounter;
@@ -40,6 +42,15 @@ public:
 	UFUNCTION(BlueprintPure, Category="Exploration")
 	bool HasDiscoveredClue(FName Id) const { return DiscoveredClues.Contains(Id); }
 	void ShowStatusMessage(const FText& Text, float DurationSeconds = 2.5f);
+
+	UFUNCTION(BlueprintCallable, Category="Dialogue")
+	void RequestDialogue(AActor* NPC);
+	UFUNCTION(BlueprintCallable, Category="Dialogue")
+	void EndDialogue();
+	UFUNCTION(BlueprintPure, Category="Dialogue")
+	bool IsDialogueActive() const { return ActiveDialogue != nullptr; }
+	UFUNCTION(BlueprintCallable, Category="Dialogue")
+	void ChooseDialogueOption(FName SourceNodeId, int32 ChoiceIndex);
 protected:
     	virtual void BeginPlay() override;
 		virtual void SetupInputComponent() override;
@@ -48,6 +59,18 @@ protected:
 	virtual void OnUnPossess() override;
     	
 private:
+	UPROPERTY(EditDefaultsOnly, Category="Dialogue")
+	TSubclassOf<UAscDialogueWidget> DialogueWidgetClass;
+	UPROPERTY(Transient)
+	TObjectPtr<UAscDialogueWidget> DialogueWidget;
+	UPROPERTY(Transient)
+	TObjectPtr<UAscDialogueData> ActiveDialogue;
+	TWeakObjectPtr<AActor> ActiveDialogueNPC;
+	TWeakObjectPtr<AActor> PendingDialogueNPC;
+	FName CurrentDialogueNode;
+	bool CanExploreForDialogue() const;
+	void BeginDialogueIfInReach(AActor& NPC);
+	void UpdateDialogueState();
     	
 	UPROPERTY(EditDefaultsOnly, Category = "Input")
 	TObjectPtr<UInputMappingContext> GameplayMappingContext = nullptr;
